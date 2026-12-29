@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Price tags</title>
+<style>
+:root{--tag:#ffe14d;--ink:#1c1a10;--bg:#20242b;--text:#fff;color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;overflow:hidden}
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:16px 20px calc(16px + env(safe-area-inset-bottom));background:rgba(32,36,43,.9);text-align:center}
+#msg{margin:0 0 12px}
+button{background:var(--tag);color:var(--ink);border:0;border-radius:8px;padding:12px 24px;font:600 16px system-ui,sans-serif}
+</style>
+</head>
+<body>
+<video playsinline muted></video>
+<canvas></canvas>
+<div id="panel">
+  <p id="msg">Point your camera around a room to see rough prices. These are typical ranges, not live store prices.</p>
+  <button id="go">Start camera</button>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+// Typical new prices in USD. Edit these to taste.
+const PRICES = {
+  chair:"$40–200", couch:"$300–1,500", bed:"$200–1,200", "dining table":"$100–700",
+  tv:"$150–900", laptop:"$300–1,500", mouse:"$10–80", keyboard:"$20–150",
+  remote:"$8–30", "cell phone":"$150–1,200", microwave:"$60–250", oven:"$400–1,500",
+  toaster:"$20–80", sink:"$80–400", refrigerator:"$600–2,500", book:"$8–30",
+  clock:"$10–60", vase:"$10–60", "potted plant":"$10–60", "teddy bear":"$10–40",
+  "hair drier":"$20–150", toothbrush:"$3–100", bottle:"$1–30", cup:"$3–20",
+  "wine glass":"$3–20", fork:"$1–8", knife:"$5–80", spoon:"$1–8", bowl:"$3–30",
+  backpack:"$25–120", umbrella:"$10–40", handbag:"$25–300", tie:"$15–60",
+  suitcase:"$50–300", "sports ball":"$10–50", bicycle:"$150–1,000",
+  skateboard:"$40–150", "tennis racket":"$25–200", scissors:"$4–20",
+  toilet:"$100–400", bench:"$60–300", frisbee:"$8–20"
+};
+const video = document.querySelector("video");
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const msg = document.getElementById("msg");
+const go = document.getElementById("go");
+let tracks = [];
+
+function resize(){
+  const d = devicePixelRatio || 1;
+  canvas.width = innerWidth * d; canvas.height = innerHeight * d;
+  ctx.setTransform(d,0,0,d,0,0);
+}
+addEventListener("resize", resize); resize();
+
+go.onclick = async () => {
+  go.disabled = true;
+  try {
+    msg.textContent = "Starting camera…";
+    video.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"},audio:false});
+    await video.play();
+  } catch (e) {
+    msg.textContent = "The camera didn’t open. Use an https address and allow camera access, then try again.";
+    go.disabled = false; return;
+  }
+  try {
+    msg.textContent = "Loading the object recognizer…";
+    const model = await cocoSsd.load();
+    document.getElementById("panel").hidden = true;
+    detect(model); draw();
+  } catch (e) {
+    msg.textContent = "The recognizer didn’t load. Check your connection and reload the page.";
+  }
+};
+
+async function detect(model){
+  try {
+    const found = (await model.detect(video, 20, 0.5)).filter(f => PRICES[f.class]);
+    const now = performance.now();
+    const used = new Set();
+    for (const f of found) {
+      const [x,y,w,h] = f.bbox;
+      // match to the nearest existing tag of the same kind
+      let best, dist = Math.max(w,h) * .7;
+      for (const t of tracks) {
+        const d = Math.hypot(t.to[0] - (x+w/2), t.to[1] - y);
+        if (t.name === f.class && !used.has(t) && d < dist) { best = t; dist = d; }
+      }
+      if (!best) { best = {name:f.class, at:[x+w/2,y]}; tracks.push(best); }
+      best.to = [x+w/2, y]; best.seen = now; used.add(best);
+    }
+    tracks = tracks.filter(t => now - t.seen < 600);
+  } catch (e) { console.error(e); }
+  setTimeout(() => detect(model), 80);
+}
+
+function draw(){
+  const W = innerWidth, H = innerHeight;
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight);
+  const ox = (W - video.videoWidth*s)/2, oy = (H - video.videoHeight*s)/2;
+  ctx.clearRect(0,0,W,H);
+  ctx.font = "600 14px system-ui,sans-serif";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const t of tracks) {
+    t.at = t.at.map((v,i) => v + (t.to[i] - v) * .25);
+    const text = PRICES[t.name];
+    const w = ctx.measureText(text).width + 18;
+    const x = Math.min(Math.max(t.at[0]*s + ox, w/2+4), W - w/2 - 4);
+    const y = Math.max(t.at[1]*s + oy - 20, 24);
+    ctx.fillStyle = "#ffe14d";
+    ctx.beginPath();
+    ctx.rect(x-w/2, y-13, w, 26);
+    ctx.moveTo(x-6, y+13); ctx.lineTo(x, y+20); ctx.lineTo(x+6, y+13);
+    ctx.fill();
+    ctx.fillStyle = "#1c1a10";
+    ctx.fillText(text, x, y+1);
+  }
+  requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
