@@ -18,7 +18,7 @@ button{background:var(--tag);color:var(--ink);border:0;border-radius:8px;padding
 <video playsinline muted></video>
 <canvas></canvas>
 <div id="panel">
-  <p id="msg">Point your camera around a room to see rough prices. Prices are guesses, not live store prices. Tap a tag to correct it.</p>
+  <p id="msg">Point your camera around a room to see rough prices. Prices are guesses, not live store prices. Tap an item to search it, or its tag to correct the price.</p>
   <button id="go">Start camera</button>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
@@ -51,16 +51,22 @@ function resize(){
 }
 addEventListener("resize", resize); resize();
 
-// Tap a tag to set your own price for that kind of item. A built-in box, so it works everywhere.
+// Tap an item to search for it. Tap its tag to set your own price.
+const inside = (e, r) => r && e.clientX >= r[0] && e.clientX <= r[0]+r[2]
+  && e.clientY >= r[1] && e.clientY <= r[1]+r[3];
 canvas.onclick = e => {
-  const t = tracks.find(({box}) => box && e.clientX >= box[0] && e.clientX <= box[0]+box[2]
-    && e.clientY >= box[1] && e.clientY <= box[1]+box[3]);
-  if (!t) return;
-  const v = prompt("Price for " + t.name + " in dollars", saved[t.name] ?? PRICES[t.name]);
-  const n = Math.round(Number(v));
-  if (!v || !(n >= 0)) return;
-  saved[t.name] = n;
-  try { localStorage.setItem("prices", JSON.stringify(saved)); } catch (err) {}
+  const tag = tracks.find(t => inside(e, t.box));
+  if (tag) {
+    const v = prompt("Price for " + tag.name + " in dollars", saved[tag.name] ?? PRICES[tag.name]);
+    const n = Math.round(Number(v));
+    if (!v || !(n >= 0)) return;
+    saved[tag.name] = n;
+    try { localStorage.setItem("prices", JSON.stringify(saved)); } catch (err) {}
+    return;
+  }
+  const item = tracks.filter(t => inside(e, t.area))
+    .sort((p, q) => p.area[2]*p.area[3] - q.area[2]*q.area[3])[0];
+  if (item) window.open("https://www.google.com/search?q=" + encodeURIComponent(item.name + " price"), "_blank");
 };
 
 go.onclick = async () => {
@@ -75,7 +81,7 @@ go.onclick = async () => {
   }
   try {
     msg.textContent = "Loading the object recognizer…";
-    const model = await cocoSsd.load();
+    const model = await cocoSsd.load({base:"mobilenet_v2"});
     document.getElementById("panel").hidden = true;
     detect(model); draw();
   } catch (e) {
@@ -85,7 +91,7 @@ go.onclick = async () => {
 
 async function detect(model){
   try {
-    const found = (await model.detect(video, 20, 0.5)).filter(f => PRICES[f.class]);
+    const found = (await model.detect(video, 20, 0.6)).filter(f => PRICES[f.class]);
     const now = performance.now();
     const used = new Set();
     for (const f of found) {
@@ -97,7 +103,7 @@ async function detect(model){
         if (t.name === f.class && !used.has(t) && d < dist) { best = t; dist = d; }
       }
       if (!best) { best = {name:f.class, at:[x+w/2,y]}; tracks.push(best); }
-      best.to = [x+w/2, y]; best.seen = now; used.add(best);
+      best.to = [x+w/2, y]; best.size = [w, h]; best.seen = now; used.add(best);
     }
     tracks = tracks.filter(t => now - t.seen < 600);
   } catch (e) { console.error(e); }
@@ -111,8 +117,26 @@ function draw(){
   ctx.clearRect(0,0,W,H);
   ctx.font = "600 14px system-ui,sans-serif";
   ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  // where each item is on screen; the smallest one under the middle is "in focus"
+  let focus;
   for (const t of tracks) {
     t.at = t.at.map((v,i) => v + (t.to[i] - v) * .25);
+    const w = t.size[0]*s, h = t.size[1]*s;
+    t.area = [t.at[0]*s + ox - w/2, t.at[1]*s + oy, w, h];
+    const [ax, ay] = t.area;
+    if (W/2 >= ax && W/2 <= ax+w && H/2 >= ay && H/2 <= ay+h
+        && (!focus || w*h < focus.area[2]*focus.area[3])) focus = t;
+  }
+  if (focus) {
+    ctx.save();
+    ctx.strokeStyle = "#ffe14d"; ctx.lineWidth = 4;
+    ctx.shadowColor = "#ffe14d";
+    ctx.shadowBlur = 18 + 10 * Math.sin(performance.now() / 250);
+    ctx.strokeRect(...focus.area);
+    ctx.strokeRect(...focus.area);
+    ctx.restore();
+  }
+  for (const t of tracks) {
     const price = range(t.name);
     const w = Math.max(ctx.measureText(t.name).width, ctx.measureText(price).width) + 18;
     const x = Math.min(Math.max(t.at[0]*s + ox, w/2+4), W - w/2 - 4);
