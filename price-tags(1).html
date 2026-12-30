@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Price tags</title>
+<style>
+:root{--tag:#ffe14d;--ink:#1c1a10;--bg:#20242b;--text:#fff;color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:16px system-ui,sans-serif;overflow:hidden}
+video,canvas{position:fixed;inset:0;width:100%;height:100%}
+video{object-fit:cover}
+#panel{position:fixed;left:0;right:0;bottom:0;padding:16px 20px calc(16px + env(safe-area-inset-bottom));background:rgba(32,36,43,.9);text-align:center}
+#msg{margin:0 0 12px}
+button{background:var(--tag);color:var(--ink);border:0;border-radius:8px;padding:12px 24px;font:600 16px system-ui,sans-serif}
+</style>
+</head>
+<body>
+<video playsinline muted></video>
+<canvas></canvas>
+<div id="panel">
+  <p id="msg">Point your camera around a room to see rough prices. Prices are guesses, not live store prices. Tap a tag to correct it.</p>
+  <button id="go">Start camera</button>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+// One guessed typical price per item, in USD. Tap a tag in the app to correct it.
+const PRICES = {chair:80,couch:600,bed:450,"dining table":250,tv:300,laptop:650,mouse:25,keyboard:50,
+remote:15,"cell phone":500,microwave:110,oven:750,toaster:35,sink:180,refrigerator:1100,book:16,
+clock:25,vase:25,"potted plant":25,"teddy bear":20,"hair drier":40,toothbrush:6,bottle:10,cup:9,
+"wine glass":8,fork:3,knife:20,spoon:3,bowl:10,backpack:55,umbrella:20,handbag:80,tie:25,
+suitcase:110,"sports ball":22,bicycle:400,skateboard:75,"tennis racket":80,scissors:9,toilet:220,
+bench:140,frisbee:12};
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem("prices")) || {}; } catch (e) {}
+const range = n => {
+  const p = saved[n] ?? PRICES[n];
+  return "$" + Math.max(0, p - 2) + "–" + (p + 2);
+};
+const video = document.querySelector("video");
+const canvas = document.querySelector("canvas");
+const ctx = canvas.getContext("2d");
+const msg = document.getElementById("msg");
+const go = document.getElementById("go");
+let tracks = [];
+
+function resize(){
+  const d = devicePixelRatio || 1;
+  canvas.width = innerWidth * d; canvas.height = innerHeight * d;
+  ctx.setTransform(d,0,0,d,0,0);
+}
+addEventListener("resize", resize); resize();
+
+// Tap a tag to set your own price for that kind of item. A built-in box, so it works everywhere.
+canvas.onclick = e => {
+  const t = tracks.find(({box}) => box && e.clientX >= box[0] && e.clientX <= box[0]+box[2]
+    && e.clientY >= box[1] && e.clientY <= box[1]+box[3]);
+  if (!t) return;
+  const v = prompt("Price for " + t.name + " in dollars", saved[t.name] ?? PRICES[t.name]);
+  const n = Math.round(Number(v));
+  if (!v || !(n >= 0)) return;
+  saved[t.name] = n;
+  try { localStorage.setItem("prices", JSON.stringify(saved)); } catch (err) {}
+};
+
+go.onclick = async () => {
+  go.disabled = true;
+  try {
+    msg.textContent = "Starting camera…";
+    video.srcObject = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"},audio:false});
+    await video.play();
+  } catch (e) {
+    msg.textContent = "The camera didn’t open. Use an https address and allow camera access, then try again.";
+    go.disabled = false; return;
+  }
+  try {
+    msg.textContent = "Loading the object recognizer…";
+    const model = await cocoSsd.load();
+    document.getElementById("panel").hidden = true;
+    detect(model); draw();
+  } catch (e) {
+    msg.textContent = "The recognizer didn’t load. Check your connection and reload the page.";
+  }
+};
+
+async function detect(model){
+  try {
+    const found = (await model.detect(video, 20, 0.5)).filter(f => PRICES[f.class]);
+    const now = performance.now();
+    const used = new Set();
+    for (const f of found) {
+      const [x,y,w,h] = f.bbox;
+      // match to the nearest existing tag of the same kind
+      let best, dist = Math.max(w,h) * .7;
+      for (const t of tracks) {
+        const d = Math.hypot(t.to[0] - (x+w/2), t.to[1] - y);
+        if (t.name === f.class && !used.has(t) && d < dist) { best = t; dist = d; }
+      }
+      if (!best) { best = {name:f.class, at:[x+w/2,y]}; tracks.push(best); }
+      best.to = [x+w/2, y]; best.seen = now; used.add(best);
+    }
+    tracks = tracks.filter(t => now - t.seen < 600);
+  } catch (e) { console.error(e); }
+  setTimeout(() => detect(model), 80);
+}
+
+function draw(){
+  const W = innerWidth, H = innerHeight;
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight);
+  const ox = (W - video.videoWidth*s)/2, oy = (H - video.videoHeight*s)/2;
+  ctx.clearRect(0,0,W,H);
+  ctx.font = "600 14px system-ui,sans-serif";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const t of tracks) {
+    t.at = t.at.map((v,i) => v + (t.to[i] - v) * .25);
+    const price = range(t.name);
+    const w = Math.max(ctx.measureText(t.name).width, ctx.measureText(price).width) + 18;
+    const x = Math.min(Math.max(t.at[0]*s + ox, w/2+4), W - w/2 - 4);
+    const y = Math.max(t.at[1]*s + oy - 30, 34);
+    t.box = [x - w/2, y - 22, w, 44];
+    ctx.fillStyle = "#ffe14d";
+    ctx.beginPath();
+    ctx.rect(...t.box);
+    ctx.moveTo(x-6, y+22); ctx.lineTo(x, y+29); ctx.lineTo(x+6, y+22);
+    ctx.fill();
+    ctx.fillStyle = "#1c1a10";
+    ctx.fillText(t.name, x, y-9);
+    ctx.fillText(price, x, y+10);
+  }
+  requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
